@@ -1,5 +1,3 @@
-import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2";
-
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 
@@ -145,10 +143,7 @@ const allWords = () => [...userWords, ...samples];
 // 정리된 분류명을 브라우저 저장소에도 반영합니다.
 localStorage.setItem("talkchina-saved", JSON.stringify(saved));
 localStorage.setItem("talkchina-user-words", JSON.stringify(userWords));
-let translator = null;
-let modelPromise = null;
 let lastResult = null;
-let modelState = "idle";
 
 function toast(message) {
   const el = $("#toast");
@@ -301,52 +296,6 @@ function dictionaryFallback(text) {
   if (!hits.length) return null;
   return hits.map(([word, meaning]) => `${word} → ${meaning}`).join("\n");
 }
-async function loadModel() {
-  if (translator) return translator;
-  if (modelPromise) return modelPromise;
-
-  modelState = "loading";
-  setStatus("번역 모델 준비 중", false);
-  $("#result-card").innerHTML = `
-    <div class="loading"><span class="spinner"></span>
-      <span>무료 다국어 번역 모델을 준비하고 있어요.<br>첫 실행에는 약 900MB 안팎의 파일을 내려받을 수 있어요.</span>
-    </div>`;
-
-  modelPromise = (async () => {
-    try {
-      env.allowLocalModels = false;
-      env.allowRemoteModels = true;
-      translator = await pipeline(
-        "translation",
-        "Xenova/nllb-200-distilled-600M",
-        {
-          progress_callback: progress => {
-            if (progress.status === "progress" && progress.total) {
-              const percent = Math.round(progress.loaded / progress.total * 100);
-              setStatus(`번역 모델 다운로드 ${percent}%`, false);
-            } else if (progress.status === "downloading") {
-              setStatus("번역 모델 다운로드 중", false);
-            }
-          }
-        }
-      );
-      modelState = "ready";
-      setStatus("기본 번역 사용 가능");
-      return translator;
-    } catch (error) {
-      modelState = "failed";
-      setStatus("기본 어휘 + 신조어 사전 모드", false);
-      throw error;
-    }
-  })();
-
-  try {
-    return await modelPromise;
-  } finally {
-    modelPromise = null;
-  }
-}
-
 function markup(result) {
   const expressions = (result.expressions || []).map(item => `
     <div class="expression">
@@ -359,7 +308,7 @@ function markup(result) {
     </div>` : "";
   return `
     <div class="result-content">
-      <div class="result-label">✦ ${result.source === "browser-ai" ? "브라우저 기본 번역 결과" : "기본 어휘 참고 결과"}</div>
+      <div class="result-label">✦ ${result.source === "gemini-ai" ? "Gemini AI 번역 결과" : "기본 어휘 참고 결과"}</div>
       <h3>${esc(result.translation).replace(/\n/g, "<br>")}</h3>
       ${notes}
       ${expressions ? `<div class="result-block"><h4>🔎 문장에 포함된 표현</h4>${expressions}</div>` : ""}
@@ -368,7 +317,7 @@ function markup(result) {
         <button id="copy-translation">번역 복사</button>
         <button id="save-translation">♡ 표현 저장</button>
       </div>
-      <p class="privacy-note">번역 모델은 브라우저에서 실행돼요. 입력 문장을 별도 번역 API로 보내지 않습니다.</p>
+      <p class="privacy-note">입력한 문장은 번역을 위해 Gemini API로 전송됩니다. 민감한 개인정보는 입력하지 마세요.</p>
     </div>`;
 }
 async function copyText(value) {
@@ -402,31 +351,39 @@ async function translate() {
     term: item.term, meaning: item.meaning, note: item.note
   }));
 
+  setStatus("Gemini AI 번역 중", false);
+  $("#result-card").innerHTML = `
+    <div class="loading"><span class="spinner"></span>
+      <span>Gemini AI가 문맥과 채팅 표현을 살펴보고 있어요.</span>
+    </div>`;
+
   try {
-    const model = await loadModel();
-    // NLLB-200의 중국어 간체/한국어 언어 코드
-    const output = await model(text, {
-      src_lang: "zho_Hans",
-      tgt_lang: "kor_Hang"
+    const response = await fetch("/api/translate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text })
     });
-    const translated = Array.isArray(output)
-      ? output.map(item => item.translation_text || "").join("\n")
-      : "";
-    if (!translated.trim()) throw new Error("번역 결과가 비어 있어요.");
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data.error || `번역 요청 실패 (${response.status})`);
+    }
+    const translated = String(data.translation || "").trim();
+    if (!translated) throw new Error("번역 결과가 비어 있어요.");
 
     lastResult = {
-      translation: translated.trim(),
+      translation: translated,
       notes,
       expressions: expressions.map(item => ({
         chinese: item.term, pinyin: item.pinyin, meaning: item.meaning
       })),
       context: notes.length
-        ? "일반 문장은 기본 번역 모델로 번역하고, 사전에 등록된 신조어는 아래에 별도로 설명했어요. 신조어의 실제 뉘앙스는 대화 상황에 따라 달라질 수 있어요."
-        : "중국어 문장을 한국어로 번역했어요. 고유명사나 구어체는 문맥에 따라 번역이 달라질 수 있어요.",
-      source: "browser-ai"
+        ? "Gemini AI가 문맥을 고려해 번역했어요. 사전에 등록된 표현은 아래에서 뜻과 뉘앙스를 함께 확인할 수 있어요."
+        : "Gemini AI가 중국어 문맥과 자연스러운 한국어 말투를 고려해 번역했어요.",
+      source: "gemini-ai"
     };
     $("#result-card").innerHTML = markup(lastResult);
     wireResult(text);
+    setStatus("Gemini AI 번역 사용 가능");
   } catch (error) {
     const fallback = dictionaryFallback(text);
     const explanation = notes.length
@@ -435,12 +392,12 @@ async function translate() {
     const combined = [fallback, explanation].filter(Boolean).join("\n\n");
     $("#result-card").innerHTML = `
       <div class="error-box">
-        <strong>브라우저 번역 모델을 불러오지 못했어요.</strong><br>
+        <strong>Gemini 번역을 완료하지 못했어요.</strong><br>
         ${combined ? `<p style="white-space:pre-line">${esc(combined)}</p>` : ""}
-        <p>이 문장은 전체 자동 번역을 완료하지 못했어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.</p>
-        <small>${esc(error?.message || "모델 로딩 오류")}</small>
+        <p>잠시 후 다시 시도해 주세요. 계속 실패하면 Vercel 배포 상태와 Gemini API 사용 한도를 확인해야 해요.</p>
+        <small>${esc(error?.message || "Gemini API 연결 오류")}</small>
       </div>`;
-    setStatus("번역 모델 연결 확인 필요", false);
+    setStatus("Gemini API 연결 확인 필요", false);
   } finally {
     button.disabled = false;
   }
@@ -480,4 +437,4 @@ $$(".category").forEach(button => button.onclick = () => {
 
 renderDictionary();
 renderSaved();
-setStatus("무료 기본 번역 모델 대기 중", false);
+setStatus("Gemini AI 번역 대기 중", false);
