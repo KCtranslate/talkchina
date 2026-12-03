@@ -1,7 +1,7 @@
 // Vercel Serverless Function: /api/translate
 // GEMINI_API_KEY는 Vercel 프로젝트 환경 변수에서만 읽습니다.
 
-module.exports = async function handler(req, res) {
+export default async function handler(req, res) {
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST");
     return res.status(405).json({ error: "POST 요청만 허용됩니다." });
@@ -35,7 +35,7 @@ ${text}`;
         "x-goog-api-key": apiKey
       },
       body: JSON.stringify({
-        model: process.env.GEMINI_MODEL || "gemini-3.8-flash",
+        model: process.env.GEMINI_MODEL || "gemini-4-hydrogen",
         input: prompt
       })
     });
@@ -47,21 +47,11 @@ ${text}`;
     }
 
     let translation = typeof payload.output_text === "string" ? payload.output_text : "";
-    // REST Interactions API 응답은 최종 텍스트를 steps[].content[]에 담아 반환합니다.
-    if (!translation && Array.isArray(payload.steps)) {
-      translation = payload.steps
-        .filter(step => step.type === "model_output")
-        .flatMap(step => Array.isArray(step.content) ? step.content : [])
-        .filter(item => item.type === "text" && typeof item.text === "string")
-        .map(item => item.text)
-        .join("\n");
-    }
-    // 구형 응답 구조도 호환합니다.
     if (!translation && Array.isArray(payload.output)) {
       translation = payload.output
         .flatMap(item => Array.isArray(item.content) ? item.content : [])
-        .filter(item => item.type === "text" && typeof item.text === "string")
-        .map(item => item.text)
+        .filter(item => item.type === "text" || typeof item.text === "string")
+        .map(item => item.text || "")
         .join("\n");
     }
     translation = String(translation).trim();
