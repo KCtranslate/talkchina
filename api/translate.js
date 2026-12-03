@@ -35,7 +35,8 @@ ${text}`;
         "x-goog-api-key": apiKey
       },
       body: JSON.stringify({
-        model: process.env.GEMINI_MODEL || "gemini-4-hydrogen",
+        // Gemini 공식 문서의 현재 안정 Flash 모델을 기본값으로 사용합니다.
+        model: "gemini-3.8-flash",
         input: prompt
       })
     });
